@@ -68,6 +68,7 @@ function trialLabel(){
   return activeSubscription.status==='active'?'SUBSCRIPTION ACTIVE':activeSubscription.status.toUpperCase();
 }
 function trialDescription(){
+  if(!supabaseUser) return 'Connect Supabase to enable accounts and activate 60-day business trials.';
   if(!activeSubscription) return 'Trial dates are unavailable. Apply the BizPilot trial migration to your Supabase project.';
   if(activeSubscription.status==='trialing'){
     const end=new Date(activeSubscription.trial_ends_at);

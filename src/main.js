@@ -5,6 +5,21 @@ const $ = (s, root=document) => root.querySelector(s);
 const money = n => new Intl.NumberFormat('en-KE',{style:'currency',currency:'KES',maximumFractionDigits:0}).format(Number(n)||0);
 const today = () => new Date().toISOString().slice(0,10);
 const uid = () => crypto.randomUUID();
+async function requestMpesaPayment({ phone, amount, customer, service }) {
+  const response = await fetch('/.netlify/functions/mpesa', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({
+      phone,
+      amount,
+      accountReference: data.business.name,
+      transactionDescription: `${service} - ${customer || 'Walk-in'}`
+    })
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || 'M-Pesa payment could not be started.');
+  return result;
+}
 const seed = {
   business: {name:'Glow Studio', category:'Salon', phone:'+254 700 000 000'},
   customers: [
@@ -25,22 +40,37 @@ const seed = {
   ],
   expenses: [{id:uid(),description:'Hair products',amount:1800,date:today()}]
 };
+let activeBusinessId = localStorage.getItem('bizpilot-active-business');
 let data = load();
 let active = 'dashboard';
 let supabaseUser = null;
+let authReady = !supabase;
+let businesses = [];
 
 function load(){
-  try { return JSON.parse(localStorage.getItem('bizpilot-demo')) || structuredClone(seed); }
+  const key = activeBusinessId ? `bizpilot-demo:${activeBusinessId}` : 'bizpilot-demo';
+  try { return JSON.parse(localStorage.getItem(key)) || structuredClone(seed); }
   catch { return structuredClone(seed); }
 }
-function save(){ localStorage.setItem('bizpilot-demo',JSON.stringify(data)); }
+function save(){
+  const key = activeBusinessId ? `bizpilot-demo:${activeBusinessId}` : 'bizpilot-demo';
+  localStorage.setItem(key,JSON.stringify(data));
+}
 function escapeHtml(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function shell(){
+  if(supabase && !authReady) {
+    $('#app').innerHTML = '<div class="auth-loading"><div class="brand-mark">B</div><p>Loading BizPilot...</p></div>';
+    return;
+  }
+  if(supabase && !supabaseUser) {
+    renderAuth();
+    return;
+  }
   $('#app').innerHTML = `
   <div class="app-shell">
     <aside class="sidebar" id="sidebar">
       <div class="brand"><div class="brand-mark">B</div><div><b>bizpilot</b><small>BUSINESS, UNDER CONTROL</small></div></div>
-      <div class="workspace"><span class="avatar">G</span><div><b>${escapeHtml(data.business.name)}</b><small>Workspace</small></div><span class="chevron">⌄</span></div>
+      <button class="workspace" data-action="switch-business"><span class="avatar">${escapeHtml(data.business.name.slice(0,1).toUpperCase())}</span><div><b>${escapeHtml(data.business.name)}</b><small>${businesses.length ? 'Switch workspace' : 'Workspace'}</small></div><span class="chevron">⌄</span></button>
       <div class="nav-label">WORKSPACE</div>
       <nav>
         ${navItem('dashboard','▦','Overview')}
@@ -54,7 +84,7 @@ function shell(){
       <div class="sidebar-bottom">
         <div class="help-card"><div class="help-icon">✦</div><b>Need a hand?</b><p>Make your business run smoother with BizPilot.</p><a href="mailto:hello@bizpilot.example">Contact support ↗</a></div>
         <button class="nav-button" data-action="settings"><span>⚙</span> Settings</button>
-        <div class="profile"><div class="avatar profile-avatar">X</div><div><b>BizPilot Owner</b><small>${supabaseUser?'Connected account':'Demo workspace'}</small></div><span class="dots">•••</span></div>
+        <button class="profile" data-action="account"><div class="avatar profile-avatar">${escapeHtml((supabaseUser?.email||'Owner').slice(0,1).toUpperCase())}</div><div><b>${escapeHtml(supabaseUser?.email||'BizPilot Owner')}</b><small>${supabaseUser?'Account':'Demo workspace'}</small></div><span class="dots">•••</span></button>
       </div>
     </aside>
     <main class="main">
@@ -64,6 +94,8 @@ function shell(){
   </div>`;
   document.querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.nav)));
   document.querySelectorAll('[data-action="settings"]').forEach(b=>b.addEventListener('click',()=>go('settings')));
+  document.querySelectorAll('[data-action="switch-business"]').forEach(b=>b.addEventListener('click',()=>action('switch-business')));
+  document.querySelectorAll('[data-action="account"]').forEach(b=>b.addEventListener('click',()=>action('account')));
   $('#mobile-menu').addEventListener('click',()=>$('#sidebar').classList.toggle('open'));
   render();
 }
@@ -122,21 +154,175 @@ function bind(){
  $('#view').querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',()=>remove(b.dataset.delete)));
  $('#view').querySelectorAll('[data-complete]').forEach(b=>b.addEventListener('click',()=>{const a=data.appointments.find(x=>x.id===b.dataset.complete);if(a){a.status='Completed';save();render()}}));
  const search=$('#search');if(search)search.addEventListener('input',()=>{const q=search.value.toLowerCase();if(active==='customers')$('#customer-table').innerHTML=customerRows(data.customers.filter(c=>(c.name+c.phone).toLowerCase().includes(q)));if(active==='appointments')$('#appointment-table').innerHTML=appointmentRows(data.appointments.filter(a=>(a.customer+a.service).toLowerCase().includes(q)))});
- const sf=$('#settings-form');if(sf)sf.addEventListener('submit',e=>{e.preventDefault();const f=new FormData(sf);data.business={...data.business,name:f.get('name'),category:f.get('category'),phone:f.get('phone')};save();toast('Business profile saved');shell()});
+ const sf=$('#settings-form');if(sf)sf.addEventListener('submit',async e=>{
+  e.preventDefault();
+  const f=new FormData(sf);
+  data.business={...data.business,name:f.get('name'),category:f.get('category'),phone:f.get('phone')};
+  save();
+  if(supabase && activeBusinessId){
+   const {error}=await supabase.from('businesses').update({name:data.business.name,category:data.business.category,phone:data.business.phone}).eq('id',activeBusinessId);
+   if(error){toast(error.message||'Could not save business profile');return}
+   const business=businesses.find(b=>b.id===activeBusinessId);if(business)Object.assign(business,{name:data.business.name,category:data.business.category,phone:data.business.phone});
+  }
+  toast('Business profile saved');shell();
+ });
 }
 function action(a){
+ if(a==='account'){
+  modal('Your account',`<label>Email<input type="email" value="${escapeHtml(supabaseUser?.email||'')}" disabled></label><p class="muted">You are signed in to BizPilot.</p><button type="button" class="btn secondary" id="sign-out-button">Sign out</button>`,()=>{});
+  setTimeout(()=>{const btn=$('#sign-out-button');if(btn)btn.onclick=async()=>{await supabase.auth.signOut();document.querySelector('.modal-backdrop')?.remove();}},0);
+ }
+ if(a==='switch-business'){
+  if(!businesses.length){action('new-business');return}
+  modal('Switch business',`<label>Business<select name="business">${businesses.map(b=>`<option value="${b.id}" ${b.id===activeBusinessId?'selected':''}>${escapeHtml(b.name)}</option>`).join('')}</select></label><button type="button" class="btn secondary" id="create-business-button">+ Create another business</button>`,async f=>{
+   await switchBusiness(f.get('business'));
+ });
+  setTimeout(()=>{
+   const btn=$('#create-business-button');
+   if(btn)btn.onclick=()=>{document.querySelector('.modal-backdrop')?.remove();action('new-business')}
+  },0);
+ }
+ if(a==='new-business'){
+  modal('Create a business',`<label>Business name<input name="name" required placeholder="e.g. Glow Studio"></label><label>Category<select name="category"><option>Salon</option><option>Barbershop</option><option>Beauty studio</option><option>Other</option></select></label><label>Phone number<input name="phone" placeholder="+254..."></label>`,async f=>{
+   if(!supabase) throw new Error('Configure Supabase to create cloud workspaces.');
+   const {data:created,error}=await supabase.from('businesses').insert({name:f.get('name'),category:f.get('category'),phone:f.get('phone'),owner_id:supabaseUser.id}).select().single();
+   if(error) throw error;
+   await switchBusiness(created.id,created);
+  });
+ }
  if(a==='new-customer')modal('Add customer',`<label>Full name<input name="name" required placeholder="e.g. Mary Njeri"></label><label>Phone number<input name="phone" placeholder="+254..."></label><label>Notes<textarea name="notes" placeholder="Optional customer notes"></textarea></label>`,f=>{data.customers.push({id:uid(),name:f.get('name'),phone:f.get('phone'),notes:f.get('notes')});save();render()});
  if(a==='new-service')modal('Add service',`<label>Service name<input name="name" required placeholder="e.g. Haircut"></label><div class="form-grid"><label>Price (KSh)<input name="price" type="number" min="0" step="1" required></label><label>Duration (minutes)<input name="duration" type="number" min="5" value="30" required></label></div>`,f=>{data.services.push({id:uid(),name:f.get('name'),price:Number(f.get('price')),duration:Number(f.get('duration'))});save();render()});
  if(a==='new-appointment')modal('Book appointment',`<label>Customer<select name="customer" required>${data.customers.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></label><label>Service<select name="service" required>${data.services.map(s=>`<option>${escapeHtml(s.name)}</option>`).join('')}</select></label><div class="form-grid"><label>Date<input name="date" type="date" value="${today()}" required></label><label>Time<input name="time" type="time" value="10:00" required></label></div>`,f=>{data.appointments.push({id:uid(),customer:f.get('customer'),service:f.get('service'),date:f.get('date'),time:f.get('time'),status:'Booked'});save();render()});
- if(a==='new-sale')modal('Record a sale',`<label>Customer<select name="customer"><option value="">Walk-in customer</option>${data.customers.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></label><label>Service<select name="service" required>${data.services.map(s=>`<option value="${escapeHtml(s.name)}" data-price="${s.price}">${escapeHtml(s.name)} — ${money(s.price)}</option>`).join('')}</select></label><div class="form-grid"><label>Amount (KSh)<input name="total" id="sale-total" type="number" min="0" required value="${data.services[0]?.price||0}"></label><label>Payment method<select name="method"><option value="mpesa">M-Pesa</option><option value="cash">Cash</option><option value="card">Card</option><option value="other">Other</option></select></label></div>`,f=>{data.sales.push({id:uid(),customer:f.get('customer'),service:f.get('service'),total:Number(f.get('total')),method:f.get('method'),date:today()});save();render()});
+ if(a==='new-sale')modal('Record a sale',`<label>Customer<select name="customer"><option value="">Walk-in customer</option>${data.customers.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></label><label>Service<select name="service" required>${data.services.map(s=>`<option value="${escapeHtml(s.name)}" data-price="${s.price}">${escapeHtml(s.name)} — ${money(s.price)}</option>`).join('')}</select></label><div class="form-grid"><label>Amount (KSh)<input name="total" id="sale-total" type="number" min="1" required value="${data.services[0]?.price||0}"></label><label>Payment method<select name="method"><option value="mpesa">M-Pesa</option><option value="cash">Cash</option><option value="card">Card</option><option value="other">Other</option></select></label></div><label id="mpesa-phone-row">Customer M-Pesa phone<input name="phone" id="mpesa-phone" type="tel" required placeholder="254712345678"></label>`,async f=>{
+   const method=f.get('method');
+   const sale={id:uid(),customer:f.get('customer'),service:f.get('service'),total:Number(f.get('total')),method,date:today(),paymentStatus:method==='mpesa'?'pending':'paid'};
+   if(method==='mpesa'){
+     try{
+       await requestMpesaPayment({phone:f.get('phone'),amount:sale.total,customer:sale.customer,service:sale.service});
+       data.sales.push(sale);save();render();toast('M-Pesa prompt sent. Ask the customer to enter their PIN.');
+     }catch(error){toast(error.message);return false;}
+   }else{
+     data.sales.push(sale);save();render();
+   }
+ });
  if(a==='new-expense')modal('Add expense',`<label>Description<input name="description" required placeholder="e.g. Shampoo stock"></label><label>Amount (KSh)<input name="amount" type="number" min="0.01" step="0.01" required></label><label>Date<input name="date" type="date" value="${today()}" required></label>`,f=>{data.expenses.push({id:uid(),description:f.get('description'),amount:Number(f.get('amount')),date:f.get('date')});save();render()});
  if(a==='export'){const rows=[['type','date','name','service','amount','payment'],...data.sales.map(s=>['sale',s.date,s.customer,s.service,s.total,s.method]),...data.expenses.map(e=>['expense',e.date,e.description,'',e.amount,''])];const csv=rows.map(r=>r.map(x=>`"${String(x??'').replaceAll('"','""')}"`).join(',')).join('\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));const link=document.createElement('a');link.href=url;link.download='bizpilot-report.csv';link.click();URL.revokeObjectURL(url)}
- if(a==='reset'&&confirm('Reset all demo data? This cannot be undone.')){localStorage.removeItem('bizpilot-demo');data=load();shell()}
+ if(a==='reset'&&confirm('Reset all demo data for this workspace? This cannot be undone.')){const key=activeBusinessId?`bizpilot-demo:${activeBusinessId}`:'bizpilot-demo';localStorage.removeItem(key);data=load();shell()}
 }
 function modal(title,fields,onSave){
  const wrap=document.createElement('div');wrap.className='modal-backdrop';wrap.innerHTML=`<div class="modal"><div class="modal-head"><div><div class="eyebrow">BIZPILOT</div><h2>${title}</h2></div><button class="close" type="button">×</button></div><form id="modal-form" class="modal-form">${fields}<div class="modal-actions"><button type="button" class="btn secondary cancel">Cancel</button><button class="btn primary">Save</button></div></form></div>`;
- document.body.append(wrap);const close=()=>wrap.remove();$('.close',wrap).onclick=close;$('.cancel',wrap).onclick=close;wrap.addEventListener('click',e=>{if(e.target===wrap)close()});$('#modal-form',wrap).onsubmit=e=>{e.preventDefault();onSave(new FormData(e.currentTarget));close()};const service=$('select[name="service"]',wrap);if(service&&$('#sale-total',wrap))service.addEventListener('change',()=>$('#sale-total',wrap).value=service.selectedOptions[0].dataset.price||0);
+ document.body.append(wrap);const close=()=>wrap.remove();$('.close',wrap).onclick=close;$('.cancel',wrap).onclick=close;wrap.addEventListener('click',e=>{if(e.target===wrap)close()});
+ const method=$('select[name="method"]',wrap);const phoneRow=$('#mpesa-phone-row',wrap);if(method&&phoneRow){const toggle=()=>{phoneRow.style.display=method.value==='mpesa'?'block':'none';$('#mpesa-phone',wrap).required=method.value==='mpesa'};method.addEventListener('change',toggle);toggle()}
+ $('#modal-form',wrap).onsubmit=async e=>{
+  e.preventDefault();
+  const submit=$('.modal-actions .primary',wrap);submit.disabled=true;submit.textContent='Please wait...';
+  try{const keepOpen=await onSave(new FormData(e.currentTarget));if(keepOpen!==false)close()}
+  catch(error){toast(error.message||'Could not save this entry')}
+  finally{submit.disabled=false;submit.textContent='Save'}
+ };
+ const service=$('select[name="service"]',wrap);if(service&&$('#sale-total',wrap))service.addEventListener('change',()=>$('#sale-total',wrap).value=service.selectedOptions[0].dataset.price||0);
 }
 function remove(key){if(!confirm('Delete this record?'))return;const [type,id]=key.split(':');const prop={customer:'customers',service:'services',expense:'expenses'}[type];data[prop]=data[prop].filter(x=>x.id!==id);save();render()}
 function toast(msg){const t=document.createElement('div');t.className='toast';t.textContent=msg;document.body.append(t);setTimeout(()=>t.remove(),2200)}
-shell();
+
+function renderAuth(){
+  $('#app').innerHTML=`
+  <div class="auth-page">
+    <div class="auth-card">
+      <div class="auth-brand"><div class="brand-mark">B</div><div><b>bizpilot</b><small>BUSINESS, UNDER CONTROL</small></div></div>
+      <h1>Create your account</h1>
+      <p class="muted">Sign in to manage one or more businesses.</p>
+      <div class="auth-tabs"><button type="button" class="auth-tab active" data-auth-mode="signup">Create account</button><button type="button" class="auth-tab" data-auth-mode="login">Sign in</button></div>
+      <form id="auth-form" class="auth-form">
+        <label>Email<input name="email" type="email" autocomplete="email" required placeholder="you@business.com"></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" minlength="6" required placeholder="At least 6 characters"></label>
+        <button class="btn primary auth-submit">Create account</button>
+      </form>
+      <p id="auth-message" class="auth-message"></p>
+    </div>
+  </div>`;
+  let mode='signup';
+  document.querySelectorAll('[data-auth-mode]').forEach(button=>{
+    button.onclick=()=>{
+      mode=button.dataset.authMode;
+      document.querySelectorAll('[data-auth-mode]').forEach(b=>b.classList.toggle('active',b===button));
+      $('.auth-submit').textContent=mode==='signup'?'Create account':'Sign in';
+      $('#auth-message').textContent='';
+    }
+  });
+  $('#auth-form').onsubmit=async event=>{
+    event.preventDefault();
+    const form=new FormData(event.currentTarget);
+    const email=form.get('email');
+    const password=form.get('password');
+    const submit=$('.auth-submit');
+    submit.disabled=true;
+    submit.textContent=mode==='signup'?'Creating account...':'Signing in...';
+    try{
+      const result=mode==='signup'
+        ? await supabase.auth.signUp({email,password})
+        : await supabase.auth.signInWithPassword({email,password});
+      if(result.error) throw result.error;
+      if(mode==='signup' && result.data.user && !result.data.session){
+        $('#auth-message').textContent='Check your email to confirm the account, then sign in.';
+      }
+    }catch(error){$('#auth-message').textContent=error.message||'Authentication failed.'}
+    finally{submit.disabled=false;submit.textContent=mode==='signup'?'Create account':'Sign in'}
+  };
+}
+
+async function switchBusiness(id,provided){
+  if(!supabase) return;
+  const selected=provided||businesses.find(b=>b.id===id);
+  if(!selected) return;
+  activeBusinessId=id;
+  localStorage.setItem('bizpilot-active-business',id);
+  data=load();
+  data.business={name:selected.name,category:selected.category||'Salon',phone:selected.phone||''};
+  save();
+  shell();
+  toast(`Switched to ${selected.name}`);
+}
+
+async function loadBusinesses(){
+  const {data:rows,error}=await supabase.from('businesses').select('*').order('created_at',{ascending:true});
+  if(error) throw error;
+  businesses=rows||[];
+  if(!activeBusinessId && businesses.length) activeBusinessId=businesses[0].id;
+  if(activeBusinessId){
+    const selected=businesses.find(b=>b.id===activeBusinessId);
+    if(selected){
+      data=load();
+      data.business={name:selected.name,category:selected.category||'Salon',phone:selected.phone||''};
+      save();
+    }
+  }
+}
+
+async function initializeAccount(){
+  if(!supabase){
+    authReady=true;
+    shell();
+    return;
+  }
+  const {data:{session}}=await supabase.auth.getSession();
+  supabaseUser=session?.user||null;
+  authReady=true;
+  if(supabaseUser){
+    try{await loadBusinesses()}
+    catch(error){toast(error.message||'Could not load businesses')}
+  }
+  shell();
+  supabase.auth.onAuthStateChange(async (_event,user)=>{
+    supabaseUser=user;
+    if(user){
+      try{await loadBusinesses()}catch(error){toast(error.message||'Could not load businesses')}
+    }else{
+      businesses=[];
+      activeBusinessId=null;
+    }
+    shell();
+  });
+}
+
+initializeAccount();

@@ -46,6 +46,7 @@ let active = 'dashboard';
 let supabaseUser = null;
 let authReady = !supabase;
 let businesses = [];
+let activeSubscription = null;
 
 function load(){
   const key = activeBusinessId ? `bizpilot-demo:${activeBusinessId}` : 'bizpilot-demo';
@@ -57,6 +58,26 @@ function save(){
   localStorage.setItem(key,JSON.stringify(data));
 }
 function escapeHtml(s=''){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function trialLabel(){
+  if(!supabaseUser) return supabase?'SUPABASE CONFIGURED':'DEMO MODE';
+  if(!activeSubscription) return 'TRIAL STATUS UNAVAILABLE';
+  if(activeSubscription.status==='trialing'){
+    const days=Math.max(0,Math.ceil((Date.parse(activeSubscription.trial_ends_at)-Date.now())/86400000));
+    return days?`${days} DAYS LEFT IN FREE TRIAL`:'FREE TRIAL ENDED';
+  }
+  return activeSubscription.status==='active'?'SUBSCRIPTION ACTIVE':activeSubscription.status.toUpperCase();
+}
+function trialDescription(){
+  if(!activeSubscription) return 'Trial dates are unavailable. Apply the BizPilot trial migration to your Supabase project.';
+  if(activeSubscription.status==='trialing'){
+    const end=new Date(activeSubscription.trial_ends_at);
+    const days=Math.max(0,Math.ceil((end.getTime()-Date.now())/86400000));
+    return days
+      ? `Your 60-day free trial has ${days} day${days===1?'':'s'} remaining and ends on ${end.toLocaleDateString()}.`
+      : 'Your 60-day free trial has ended.';
+  }
+  return `Current plan: ${activeSubscription.plan}. Status: ${activeSubscription.status}.`;
+}
 function shell(){
   if(supabase && !authReady) {
     $('#app').innerHTML = '<div class="auth-loading"><div class="brand-mark">B</div><p>Loading BizPilot...</p></div>';
@@ -88,7 +109,7 @@ function shell(){
       </div>
     </aside>
     <main class="main">
-      <header class="topbar"><button class="mobile-menu" id="mobile-menu">☰</button><div class="crumb">Workspace <span>/</span> <b>${title(active)}</b></div><div class="top-actions"><span class="demo-pill">${supabase?'SUPABASE CONFIGURED':'DEMO MODE'}</span><button class="icon-btn" title="Notifications">♧</button><div class="avatar">X</div></div></header>
+      <header class="topbar"><button class="mobile-menu" id="mobile-menu">☰</button><div class="crumb">Workspace <span>/</span> <b>${title(active)}</b></div><div class="top-actions"><span class="demo-pill">${trialLabel()}</span><button class="icon-btn" title="Notifications">♧</button><div class="avatar">${escapeHtml((supabaseUser?.email||'X').slice(0,1).toUpperCase())}</div></div></header>
       <section class="content" id="view"></section>
     </main>
   </div>`;
@@ -147,7 +168,7 @@ function appointmentRows(list){return table(['CUSTOMER','SERVICE','DATE','TIME',
 function sales(){return `${heading('MONEY IN','Sales','A clear record of the money your business brings in.',btn('+ Record sale','new-sale'))}<div class="panel"><div class="toolbar"><span class="muted">${data.sales.length} transactions recorded</span><b>Total: ${money(data.sales.reduce((s,x)=>s+Number(x.total),0))}</b></div>${table(['CUSTOMER','SERVICE','DATE','PAYMENT','AMOUNT'],data.sales.slice().reverse().map(s=>`<tr><td>${escapeHtml(s.customer||'Walk-in')}</td><td>${escapeHtml(s.service)}</td><td>${s.date}</td><td><span class="tag">${s.method.toUpperCase()}</span></td><td><b>${money(s.total)}</b></td></tr>`).join(''))}</div>`}
 function expenses(){return `${heading('MONEY OUT','Expenses','Track the costs of running your business.',btn('+ Add expense','new-expense'))}<div class="panel"><div class="toolbar"><span class="muted">${data.expenses.length} expenses recorded</span><b>Total: ${money(data.expenses.reduce((s,x)=>s+Number(x.amount),0))}</b></div>${table(['DESCRIPTION','DATE','AMOUNT',''],data.expenses.slice().reverse().map(e=>`<tr><td>${escapeHtml(e.description)}</td><td>${e.date}</td><td><b>${money(e.amount)}</b></td><td><button class="row-action" data-delete="expense:${e.id}">Delete</button></td></tr>`).join(''))}</div>`}
 function reports(){const rev=data.sales.reduce((s,x)=>s+Number(x.total),0),cost=data.expenses.reduce((s,x)=>s+Number(x.amount),0);return `${heading('KNOW YOUR NUMBERS','Reports','A simple view of recorded business activity.',`<button class="btn secondary" data-action="export">↓ Export CSV</button>`)}<div class="stats-grid">${stat('Total sales',money(rev),'↗','All recorded transactions')}${stat('Total expenses',money(cost),'⇩','All recorded expenses')}${stat('Net after expenses',money(rev-cost),'◎','Sales minus recorded expenses')}${stat('Appointments',data.appointments.length,'▣','All bookings')}</div><div class="panel"><div class="panel-head"><div><h3>Service performance</h3><p>Sales grouped by service</p></div></div>${table(['SERVICE','TRANSACTIONS','REVENUE'],[...new Set(data.sales.map(x=>x.service))].map(n=>{const rows=data.sales.filter(x=>x.service===n);return `<tr><td>${escapeHtml(n)}</td><td>${rows.length}</td><td><b>${money(rows.reduce((s,x)=>s+Number(x.total),0))}</b></td></tr>`}).join(''))}</div><p class="fine-print">Reports include only information entered into BizPilot. This is not a substitute for formal accounting or tax records.</p>`}
-function settings(){return `${heading('PREFERENCES','Settings','Manage your business workspace.')}<div class="panel settings-panel"><h3>Business profile</h3><form id="settings-form" class="form-grid"><label>Business name<input name="name" required value="${escapeHtml(data.business.name)}"></label><label>Business category<select name="category"><option ${data.business.category==='Salon'?'selected':''}>Salon</option><option ${data.business.category==='Barbershop'?'selected':''}>Barbershop</option><option ${data.business.category==='Beauty studio'?'selected':''}>Beauty studio</option><option ${data.business.category==='Other'?'selected':''}>Other</option></select></label><label>Phone number<input name="phone" value="${escapeHtml(data.business.phone||'')}"></label><div class="form-actions"><button class="btn primary">Save changes</button></div></form><hr><h3>Workspace mode</h3><p class="muted">This starter currently saves sample and newly entered data in this browser only. Configure Supabase before using it with real customer information.</p><button class="btn secondary" data-action="reset">Reset demo data</button></div>`}
+function settings(){return `${heading('PREFERENCES','Settings','Manage your business workspace.')}<div class="panel settings-panel"><h3>Business profile</h3><form id="settings-form" class="form-grid"><label>Business name<input name="name" required value="${escapeHtml(data.business.name)}"></label><label>Business category<select name="category"><option ${data.business.category==='Salon'?'selected':''}>Salon</option><option ${data.business.category==='Barbershop'?'selected':''}>Barbershop</option><option ${data.business.category==='Beauty studio'?'selected':''}>Beauty studio</option><option ${data.business.category==='Other'?'selected':''}>Other</option></select></label><label>Phone number<input name="phone" value="${escapeHtml(data.business.phone||'')}"></label><div class="form-actions"><button class="btn primary">Save changes</button></div></form><hr><h3>Plan and trial</h3><p class="muted">${escapeHtml(trialDescription())}</p><p class="fine-print">The trial starts when this business workspace is created. Your account remains the business owner.</p><hr><h3>Workspace mode</h3><p class="muted">This starter currently saves sample and newly entered customer, service, appointment, sales, and expense records in this browser only. Configure tenant-scoped database storage before using it with real customer information.</p><button class="btn secondary" data-action="reset">Reset demo data</button></div>`}
 function bind(){
  $('#view').querySelectorAll('[data-nav]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.nav)));
  $('#view').querySelectorAll('[data-action]').forEach(b=>b.addEventListener('click',()=>action(b.dataset.action)));
@@ -275,6 +296,13 @@ async function switchBusiness(id,provided){
   if(!supabase) return;
   const selected=provided||businesses.find(b=>b.id===id);
   if(!selected) return;
+  const {data:subscription,error}=await supabase.from('subscriptions')
+    .select('plan,status,trial_started_at,trial_ends_at,current_period_end')
+    .eq('business_id',id).maybeSingle();
+  if(error) throw error;
+  activeSubscription=subscription;
+  if(!businesses.some(b=>b.id===id)) businesses.push(selected);
+  selected.subscription=subscription;
   activeBusinessId=id;
   localStorage.setItem('bizpilot-active-business',id);
   data=load();
@@ -288,14 +316,26 @@ async function loadBusinesses(){
   const {data:rows,error}=await supabase.from('businesses').select('*').order('created_at',{ascending:true});
   if(error) throw error;
   businesses=rows||[];
-  if(!activeBusinessId && businesses.length) activeBusinessId=businesses[0].id;
-  if(activeBusinessId){
-    const selected=businesses.find(b=>b.id===activeBusinessId);
-    if(selected){
-      data=load();
-      data.business={name:selected.name,category:selected.category||'Salon',phone:selected.phone||''};
-      save();
+  if(businesses.length){
+    const {data:subscriptions,error:subscriptionError}=await supabase.from('subscriptions')
+      .select('business_id,plan,status,trial_started_at,trial_ends_at,current_period_end')
+      .in('business_id',businesses.map(b=>b.id));
+    if(subscriptionError) throw subscriptionError;
+    const byBusiness=new Map((subscriptions||[]).map(s=>[s.business_id,s]));
+    businesses=businesses.map(b=>({...b,subscription:byBusiness.get(b.id)||null}));
+    if(!businesses.some(b=>b.id===activeBusinessId)){
+      activeBusinessId=businesses[0].id;
+      localStorage.setItem('bizpilot-active-business',activeBusinessId);
     }
+    const selected=businesses.find(b=>b.id===activeBusinessId);
+    data=load();
+    data.business={name:selected.name,category:selected.category||'Salon',phone:selected.phone||''};
+    activeSubscription=selected.subscription;
+    save();
+  }else{
+    activeBusinessId=null;
+    activeSubscription=null;
+    localStorage.removeItem('bizpilot-active-business');
   }
 }
 
@@ -313,15 +353,22 @@ async function initializeAccount(){
     catch(error){toast(error.message||'Could not load businesses')}
   }
   shell();
-  supabase.auth.onAuthStateChange(async (_event,user)=>{
+  if(supabaseUser && !businesses.length) action('new-business');
+  supabase.auth.onAuthStateChange((event,user)=>{
+    if(event==='INITIAL_SESSION') return;
     supabaseUser=user;
-    if(user){
-      try{await loadBusinesses()}catch(error){toast(error.message||'Could not load businesses')}
-    }else{
-      businesses=[];
-      activeBusinessId=null;
-    }
-    shell();
+    setTimeout(async()=>{
+      if(event==='SIGNED_IN' && user){
+        try{await loadBusinesses()}catch(error){toast(error.message||'Could not load businesses')}
+        shell();
+        if(!businesses.length) action('new-business');
+      }else if(event==='SIGNED_OUT'){
+        businesses=[];
+        activeBusinessId=null;
+        activeSubscription=null;
+        shell();
+      }
+    },0);
   });
 }
 

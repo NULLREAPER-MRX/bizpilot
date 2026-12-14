@@ -81,10 +81,36 @@ create table public.subscriptions (
   business_id uuid not null unique references public.businesses(id) on delete cascade,
   plan text not null default 'trial' check(plan in ('trial','starter','business','premium')),
   status text not null default 'trialing' check(status in ('trialing','active','past_due','cancelled')),
-  current_period_end timestamptz,
+  trial_started_at timestamptz not null default now(),
+  trial_ends_at timestamptz not null default (now() + interval '60 days'),
+  current_period_end timestamptz not null default (now() + interval '60 days'),
   provider_reference text,
   created_at timestamptz not null default now()
 );
+
+create or replace function public.start_business_trial()
+returns trigger language plpgsql security definer
+set search_path = ''
+as $$
+declare trial_start timestamptz := now();
+begin
+  insert into public.subscriptions (
+    business_id, plan, status, trial_started_at, trial_ends_at, current_period_end
+  ) values (
+    new.id, 'trial', 'trialing', trial_start,
+    trial_start + interval '60 days',
+    trial_start + interval '60 days'
+  )
+  on conflict (business_id) do nothing;
+  return new;
+end;
+$$;
+
+revoke all on function public.start_business_trial() from public;
+
+create trigger businesses_start_trial
+after insert on public.businesses
+for each row execute function public.start_business_trial();
 
 create or replace function public.owns_business(bid uuid)
 returns boolean language sql stable security definer
@@ -121,7 +147,7 @@ for delete to authenticated using (owner_id = (select auth.uid()));
 do $$
 declare t text;
 begin
-  foreach t in array array['customers','services','appointments','sales','sale_items','expenses','subscriptions']
+  foreach t in array array['customers','services','appointments','sales','sale_items','expenses']
   loop
     execute format(
       'create policy "Business owner manages own rows" on public.%I
@@ -131,6 +157,9 @@ begin
     );
   end loop;
 end $$;
+
+create policy "Business owner reads own subscription" on public.subscriptions
+for select to authenticated using (public.owns_business(business_id));
 
 create index customers_business_idx on public.customers(business_id);
 create index services_business_idx on public.services(business_id);

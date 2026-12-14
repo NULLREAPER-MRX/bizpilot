@@ -58,9 +58,20 @@ When `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are configured, BizPilot s
 1. Run `supabase/schema.sql` in the Supabase SQL editor.
 2. Enable Email authentication in Supabase Authentication settings.
 3. Copy `.env.example` to `.env` and add the Supabase URL and anon/publishable key.
-4. Create an account, create a business, and use the workspace selector to switch between businesses.
+4. Create an account and business; each business starts with a 60-day free trial. Use the workspace selector to switch businesses.
+5. For an existing Supabase setup, run `supabase/migrations/20261214_business_trials.sql` once in the SQL editor.
 
-Business rows are protected by the owner and row-level-security policies in the schema. Demo records remain browser-local unless the app is connected to tenant-scoped database CRUD for each module.
+Business rows remain owned by the account that created them and are protected by row-level-security policies. Trial dates are created by the database when a business is created. Demo records remain browser-local unless the app is connected to tenant-scoped database CRUD for each module.
+
+## Search engines
+
+The public site includes a canonical URL, search/social metadata, structured app data, `robots.txt`, and an XML sitemap. After deploying:
+
+1. Add `https://nullreaper-mrx.github.io/bizpilot/` as a property in Google Search Console and Bing Webmaster Tools.
+2. Complete the ownership verification required by each provider.
+3. Submit `https://nullreaper-mrx.github.io/bizpilot/sitemap.xml`.
+
+Search engines decide when pages are crawled and listed; adding the sitemap does not guarantee ranking or immediate inclusion.
 
 ## Next development milestone
 Implement Supabase Auth, business onboarding, then replace local demo storage with tenant-scoped database CRUD. Add automated tests for row-level security and cross-business access before launch.

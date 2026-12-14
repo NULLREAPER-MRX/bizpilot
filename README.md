@@ -65,7 +65,7 @@ Business rows remain owned by the account that created them and are protected by
 
 ## Search engines
 
-The public site includes a canonical URL, search/social metadata, structured app data, `robots.txt`, and an XML sitemap. After deploying:
+The public site includes a canonical URL, search/social metadata, structured app data, an indexable robots meta tag, and an XML sitemap. After deploying:
 
 1. Add `https://nullreaper-mrx.github.io/bizpilot/` as a property in Google Search Console and Bing Webmaster Tools.
 2. Complete the ownership verification required by each provider.
@@ -74,4 +74,4 @@ The public site includes a canonical URL, search/social metadata, structured app
 Search engines decide when pages are crawled and listed; adding the sitemap does not guarantee ranking or immediate inclusion.
 
 ## Next development milestone
-Implement Supabase Auth, business onboarding, then replace local demo storage with tenant-scoped database CRUD. Add automated tests for row-level security and cross-business access before launch.
+Replace browser-local operational records with tenant-scoped database CRUD, persist M-Pesa callback results, and connect billing for businesses after their free trial. Add automated tests for row-level security and cross-business access before production use.
